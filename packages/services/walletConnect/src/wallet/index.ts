@@ -14,6 +14,7 @@ import { NAMESPACES, WALLETCONNECT_WALLET } from '../constants'
 import type { SignClientInstance } from '../types'
 import type { NamespaceAccountData, NamespaceId as WalletNamespaceId } from './types'
 import { NAMESPACE_CONFIG } from './namespace-config'
+import type { EIP155InterceptorContext } from '../rpc-interceptors/eip155'
 
 type WalletAdapterOptions = {
 	walletConnectService: WalletConnectService
@@ -313,6 +314,23 @@ export class WalletConnectWalletAdapter extends WalletAdapterBase<'caip'> {
 
 				// Build context using namespace config
 				const context = config.buildContext(account, session, signClient)
+				if (namespaceId === EIP155.ID) {
+					const eip155Context = context as EIP155InterceptorContext
+					eip155Context.persistChainId = (chainId) => {
+						this.updateAccount(EIP155.ID, { chainId })
+						if (this.getAccount(EIP155.ID).chainId !== chainId) return false
+
+						this.emitCaipSessionEvent({
+							chainId,
+							event: {
+								name: EIP155.EVENTS.CHAIN_CHANGED,
+								data: chainId,
+							},
+						})
+
+						return this.getAccount(EIP155.ID).chainId === chainId
+					}
+				}
 
 				// Call the interceptor
 				return interceptor(context, args)

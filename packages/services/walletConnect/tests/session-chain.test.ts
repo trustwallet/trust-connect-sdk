@@ -1,7 +1,9 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { CaipController } from '../../../core/src/01-caip/controller'
 import { NamespaceEngine } from '../../../core/src/02-namespace/engine'
 import type { NamespaceId } from '../../../core/src/types'
+import { interceptEip155Requests } from '../src/rpc-interceptors/eip155'
+import type { EIP155InterceptorContext } from '../src/rpc-interceptors/eip155'
 import { WalletConnectWalletAdapter } from '../src/wallet'
 
 const EIP155_ACCOUNT = 'eip155:1:0xabc'
@@ -93,6 +95,17 @@ async function connectWallet() {
 	return { client, eip155, bip122, wallet }
 }
 
+function baseContext(overrides: Partial<EIP155InterceptorContext> = {}): EIP155InterceptorContext {
+	return {
+		client: { request: vi.fn() } as never,
+		session: { namespaces: { eip155: { chains: ['eip155:1', 'eip155:137'] } } } as never,
+		currentChainId: 'eip155:1',
+		currentAddress: '0xabc',
+		supportedChains: ['eip155:1', 'eip155:137'],
+		...overrides,
+	}
+}
+
 describe('WalletConnect session events', () => {
 	it('writes the parsed account onto the namespace connection useConnection reads', async () => {
 		const { client, eip155, bip122, wallet } = await connectWallet()
@@ -160,5 +173,109 @@ describe('WalletConnect session events', () => {
 				chainId: 'eip155:137',
 			}),
 		)
+	})
+})
+
+describe('wallet_switchEthereumChain', () => {
+	it('does not report success when the stored chain cannot change', async () => {
+		await expect(
+			interceptEip155Requests(baseContext(), {
+				chainId: 'eip155:1',
+				request: { method: 'wallet_switchEthereumChain', params: [{ chainId: '0x89' }] },
+			}),
+		).rejects.toThrow(/was not applied/i)
+	})
+
+	it('does not report success when persisting the chain fails', async () => {
+		await expect(
+			interceptEip155Requests(
+				baseContext({
+					persistChainId: () => false,
+				}),
+				{
+					chainId: 'eip155:1',
+					request: { method: 'wallet_switchEthereumChain', params: [{ chainId: '0x89' }] },
+				},
+			),
+		).rejects.toThrow(/was not applied/i)
+	})
+
+	it('returns null after the new chain is stored', async () => {
+		let stored = 'eip155:1'
+		const result = await interceptEip155Requests(
+			baseContext({
+				persistChainId: (chainId) => {
+					stored = chainId
+					return stored === chainId
+				},
+			}),
+			{
+				chainId: 'eip155:1',
+				request: { method: 'wallet_switchEthereumChain', params: [{ chainId: '0x89' }] },
+			},
+		)
+
+		expect(result).toBeNull()
+		expect(stored).toBe('eip155:137')
+	})
+
+	it('leaves the chain alone when the request is already on that chain', async () => {
+		const persistChainId = vi.fn()
+		const result = await interceptEip155Requests(
+			baseContext({
+				currentChainId: 'eip155:137',
+				persistChainId,
+			}),
+			{
+				chainId: 'eip155:137',
+				request: { method: 'wallet_switchEthereumChain', params: [{ chainId: '0x89' }] },
+			},
+		)
+
+		expect(result).toBeNull()
+		expect(persistChainId).not.toHaveBeenCalled()
+	})
+
+	it('updates the provider chain and the namespace connection', async () => {
+		const { client, eip155, wallet } = await connectWallet()
+		const provider = await wallet.getProvider()
+
+		const switched = await provider.request({
+			chainId: 'eip155:1',
+			request: { method: 'wallet_switchEthereumChain', params: [{ chainId: '0x89' }] },
+		})
+		const chainId = await provider.request<string>({
+			chainId: 'eip155:1',
+			request: { method: 'eth_chainId' },
+		})
+
+		expect(switched).toBeNull()
+		expect(chainId).toBe('0x89')
+		expect(eip155.getConnection().chain).toEqual({ namespace: 'eip155', reference: '137' })
+
+		await provider.request({
+			chainId: 'eip155:1',
+			request: { method: 'eth_sendTransaction', params: [{}] },
+		})
+		expect(client.request).toHaveBeenCalledWith(expect.objectContaining({ chainId: 'eip155:137' }))
+	})
+
+	it('rejects an unsupported chain and keeps the previous one', async () => {
+		const { eip155, wallet } = await connectWallet()
+		const provider = await wallet.getProvider()
+
+		await expect(
+			provider.request({
+				chainId: 'eip155:1',
+				request: { method: 'wallet_switchEthereumChain', params: [{ chainId: '0x539' }] },
+			}),
+		).rejects.toThrow()
+
+		const chainId = await provider.request<string>({
+			chainId: 'eip155:1',
+			request: { method: 'eth_chainId' },
+		})
+		expect(chainId).toBe('0x1')
+		expect(eip155.getConnection().chain).toEqual({ namespace: 'eip155', reference: '1' })
 	})
 })
