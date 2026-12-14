@@ -353,45 +353,49 @@ export class WalletConnectWalletAdapter extends WalletAdapterBase<'caip'> {
 				return
 			}
 
+			let handled = false
+
 			// Handle ACCOUNTS_CHANGED event
 			if (event.params.event.name === namespace.EVENTS.ACCOUNTS_CHANGED) {
+				handled = true
 				const updates = config.parseAccountsChangedEvent(event.params.event.data)
 				this.updateAccount(namespaceId, updates)
 
-				const updatedAccount = this.getAccount(namespaceId)
-				const eventChainId = (updatedAccount.chainId || event.params.chainId) as ChainId
-
+				const published = config.connectionFromAccount(this.getAccount(namespaceId))
 				this.emitCaipSessionEvent({
-					chainId: eventChainId,
+					chainId: (published.chainId || event.params.chainId) as ChainId,
 					event: {
 						name: namespace.EVENTS.ACCOUNTS_CHANGED,
-						data: event.params.event.data,
+						data: published.address ? [published.address] : [],
 					},
 				})
 			}
 
 			// Handle CHAIN_CHANGED event
 			if (event.params.event.name === namespace.EVENTS.CHAIN_CHANGED) {
+				handled = true
 				const updates = config.parseChainChangedEvent(event.params.event.data)
-				this.updateAccount(namespaceId, updates)
-
-				const updatedAccount = this.getAccount(namespaceId)
-				const eventChainId = (updatedAccount.chainId || event.params.chainId) as ChainId
-
-				this.emitCaipSessionEvent({
-					chainId: eventChainId,
-					event: {
-						name: namespace.EVENTS.CHAIN_CHANGED,
-						data: updatedAccount.chainId,
-					},
-				})
+				if (updates.chainId) {
+					this.updateAccount(namespaceId, updates)
+					const published = config.connectionFromAccount(this.getAccount(namespaceId))
+					if (published.chainId) {
+						this.emitCaipSessionEvent({
+							chainId: published.chainId,
+							event: {
+								name: namespace.EVENTS.CHAIN_CHANGED,
+								data: published.chainId,
+							},
+						})
+					}
+				}
 			}
 
-			// Always emit generic event
-			this.emitCaipSessionEvent({
-				chainId: event.params.chainId as ChainId,
-				event: event.params.event,
-			})
+			if (!handled) {
+				this.emitCaipSessionEvent({
+					chainId: event.params.chainId as ChainId,
+					event: event.params.event,
+				})
+			}
 		}
 
 		const handleSessionDelete = (event: { topic: string }) => {
