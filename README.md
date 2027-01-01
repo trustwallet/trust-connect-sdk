@@ -31,17 +31,23 @@ For WalletConnect support (mobile and QR code connections):
 pnpm add @trustwallet/connect-walletconnect
 ```
 
-EIP155 peer dependencies (if not already installed):
+Shared React peer dependency for the EIP-155, Solana, and Bitcoin React packages:
 
 ```sh
-pnpm add @tanstack/react-query viem
+pnpm add @tanstack/react-query@^5
+```
+
+Additional EIP-155 peer dependency (if not already installed):
+
+```sh
+pnpm add viem@^2
 ```
 
 ---
 
 ## Setup
 
-Wrap your app with `TrustConnectProvider` and configure your supported networks:
+Wrap your app with `TrustConnectProvider` and configure your supported networks. Every React network package uses React Query v5, so keep the `QueryClientProvider` wrapper shown below even if you enable only one network:
 
 ```tsx
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
